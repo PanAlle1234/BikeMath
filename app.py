@@ -150,11 +150,19 @@ soc = 100.0 * wbal_now / w_prime
 cap_soc = 100.0 * factors["totale"]
 
 # Potenze sostenibili con proiezione CP
+# Il limite e' il MINIMO tra:
+#   - limite energetico (SOC): P = CP_eff + W'bal / t
+#   - limite cardiaco: potenza massima a FC max (il cuore non va oltre)
 durate = (60, 300, 600)
 cp_proj = make_cp_projection(cp, cp_decay_per_hour=0, physio=physio,
                              energy_kj_now=energy_kj)
+
+# potenza massima dal cuore: P corrispondente a FC max (il tetto cardiaco)
+p_at_hrmax = twin.power_for_hr(hr_max, elapsed_s=elapsed_s)
+
+# la funzione applica il cap cardiaco direttamente
 pot = sustainable_power(cp, wbal_now, durate, elapsed_s=elapsed_s,
-                        cp_func=cp_proj)
+                        cp_func=cp_proj, p_max_hr=p_at_hrmax)
 hr_targets = {t: twin.hr_steady_state(pot[t], elapsed_s=elapsed_s)
               for t in durate}
 

@@ -176,7 +176,7 @@ def make_cp_projection(cp0, cp_decay_per_hour=0.0, physio=None,
 
 
 def sustainable_power(cp, wbal_now, durations_s=(60, 300, 600),
-                      elapsed_s=0.0, cp_func=None):
+                      elapsed_s=0.0, cp_func=None, p_max_hr=None):
     """
     Potenza massima sostenibile per varie durate, dato lo stato ATTUALE di W'bal.
 
@@ -191,6 +191,10 @@ def sustainable_power(cp, wbal_now, durations_s=(60, 300, 600),
                    la CP NON e' costante: viene proiettata a META' finestra
                    (elapsed_s + t/2), cosi' le durate lunghe tengono conto del
                    calo di CP che avverra' durante lo sforzo stesso.
+    p_max_hr     : potenza massima dal limite cardiaco [W] (opzionale).
+                   Se fornita, la potenza sostenibile e' cappata a questo valore
+                   (il cuore non puo' andare oltre FC max, quindi nemmeno i watt).
+                   Calcolarla come: twin.power_for_hr(hr_max, elapsed_s).
 
     Ritorna dict {durata_s: potenza_W}.
     """
@@ -198,7 +202,10 @@ def sustainable_power(cp, wbal_now, durations_s=(60, 300, 600),
     out = {}
     for t in durations_s:
         cp_t = cp_func(elapsed_s + t / 2.0) if cp_func is not None else cp
-        out[int(t)] = cp_t + wbal_now / t
+        p = cp_t + wbal_now / t
+        if p_max_hr is not None:
+            p = min(p, p_max_hr)
+        out[int(t)] = p
     return out
 
 
