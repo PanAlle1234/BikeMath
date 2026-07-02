@@ -1,118 +1,205 @@
 """
-BikeMath — App Streamlit per test real-time del modello ciclista.
-
-Uso:
-    streamlit run app.py
-
-Mostra il cruscotto SOC / potenza sostenibile / FC target in tempo reale,
-simulando lo stato dell'atleta lungo una pedalata. Per ora la FC viene
-inserita manualmente (slider); in futuro collegheremo la fascia Bluetooth.
+BikeMath — App Streamlit v0.2
+Cruscotto ciclista con batteria SOC stile iPhone, Start/Stop, FC dinamiche.
 """
 
 import streamlit as st
 import numpy as np
+import time
 
 from user_profile import UserProfile
 from digital_twin import CyclistTwin
-from physiology import PhysioParams, PhysiologyModel, IntakeSchedule
+from physiology import PhysioParams, PhysiologyModel
 from cp_estimation import sustainable_power, make_cp_projection
 
-# --- Configurazione pagina ---
-st.set_page_config(page_title="BikeMath", layout="wide")
-st.title("🚴 BikeMath — Cruscotto Ciclista")
+# --- Page config ---
+st.set_page_config(page_title="🚴 BikeMath", layout="centered",
+                   initial_sidebar_state="collapsed")
 
-# --- Sidebar: parametri utente ---
-st.sidebar.header("⚙️ Profilo Atleta")
-weight = st.sidebar.number_input("Peso [kg]", 50, 150, 101)
-hr_max = st.sidebar.number_input("FC max [bpm]", 140, 220, 170)
-hr_rest = st.sidebar.number_input("FC riposo [bpm]", 30, 80, 48)
-ftp = st.sidebar.number_input("FTP [W]", 100, 500, 225)
-cp = st.sidebar.number_input("CP [W]", 100, 500, 215)
-w_prime = st.sidebar.number_input("W' [J]", 5000, 40000, 18000, step=1000)
+# --- CSS per batteria e stile ---
+st.markdown("""
+<style>
+.battery-container {
+    display: flex; align-items: center; justify-content: center;
+    margin: 20px 0;
+}
+.battery-body {
+    width: 120px; height: 60px; border: 3px solid #f1faee;
+    border-radius: 8px; position: relative; overflow: hidden;
+}
+.battery-tip {
+    width: 8px; height: 30px; background: #f1faee;
+    border-radius: 0 4px 4px 0; margin-left: 2px;
+}
+.battery-fill {
+    height: 100%; transition: width 0.5s; position: absolute; left: 0; top: 0;
+}
+.battery-text {
+    position: absolute; width: 100%; text-align: center;
+    line-height: 60px; font-weight: bold; font-size: 20px; color: #1a1a2e;
+    z-index: 10;
+}
+.metric-big { font-size: 2.5em; font-weight: bold; text-align: center; margin: 0; }
+.metric-label { font-size: 0.9em; text-align: center; color: #aaa; }
+.fc-card {
+    background: #16213e; border-radius: 12px; padding: 15px;
+    text-align: center; margin: 8px 0;
+}
+.fc-value { font-size: 2em; font-weight: bold; }
+.fc-label { font-size: 0.85em; color: #aaa; }
+</style>
+""", unsafe_allow_html=True)
 
-st.sidebar.header("🌡️ Condizioni")
-temp_c = st.sidebar.slider("Temperatura [°C]", 10, 45, 25)
 
-# --- Costruzione modello ---
+def battery_html(soc, cap_soc=100):
+    """Genera HTML per la batteria stile iPhone."""
+    soc = max(0, min(soc, 100))
+    if soc > 50:
+        color = "#2ecc71"
+    elif soc > 20:
+        color = "#f39c12"
+    else:
+        color = "#e74c3c"
+    cap_width = min(cap_soc, 100)
+    return f"""
+    <div class="battery-container">
+        <div class="battery-body">
+            <div class="battery-text">{soc:.0f}%</div>
+            <div class="battery-fill" style="width:{soc}%; background:{color};"></div>
+            <div style="position:absolute;right:0;top:0;height:100%;
+                 width:{100-cap_width}%;background:rgba(0,0,0,0.4);"></div>
+        </div>
+        <div class="battery-tip"></div>
+    </div>
+    """
+
+
+# --- Sidebar: parametri ---
+with st.sidebar:
+    st.header("⚙️ Profilo")
+    weight = st.number_input("Peso [kg]", 50, 150, 101)
+    hr_max = st.number_input("FC max", 140, 220, 170)
+    hr_rest = st.number_input("FC riposo", 30, 80, 48)
+    ftp = st.number_input("FTP [W]", 100, 500, 225)
+    cp = st.number_input("CP [W]", 100, 500, 215)
+    w_prime = st.number_input("W' [J]", 5000, 40000, 18000, step=1000)
+    st.header("🌡️ Condizioni")
+    temp_c = st.slider("Temperatura °C", 10, 45, 25)
+
+# --- Modello ---
 user = UserProfile(weight_kg=weight, hr_max=hr_max, hr_rest=hr_rest,
                    ftp=ftp, cp=cp, w_prime=w_prime)
 twin = CyclistTwin(user)
 physio = PhysiologyModel(PhysioParams(temp_c=temp_c, body_mass_kg=weight))
 
-# --- Stato attuale della pedalata ---
-st.header("📊 Stato attuale")
-col1, col2 = st.columns(2)
-with col1:
-    elapsed_min = st.slider("Tempo pedalato [min]", 0, 600, 60, step=5)
-    elapsed_s = elapsed_min * 60.0
-with col2:
-    hr_current = st.slider("FC attuale [bpm]", hr_rest, hr_max, 140)
+# --- Session state per Start/Stop ---
+if "riding" not in st.session_state:
+    st.session_state.riding = False
+    st.session_state.start_time = None
+    st.session_state.elapsed_s = 0.0
+
+# --- Bottoni Start / Stop ---
+col_start, col_stop, col_reset = st.columns(3)
+with col_start:
+    if st.button("▶️ START", use_container_width=True, type="primary"):
+        st.session_state.riding = True
+        if st.session_state.start_time is None:
+            st.session_state.start_time = time.time()
+with col_stop:
+    if st.button("⏸️ STOP", use_container_width=True):
+        if st.session_state.riding:
+            st.session_state.elapsed_s += (
+                time.time() - st.session_state.start_time)
+            st.session_state.start_time = time.time()
+        st.session_state.riding = False
+with col_reset:
+    if st.button("🔄 RESET", use_container_width=True):
+        st.session_state.riding = False
+        st.session_state.start_time = None
+        st.session_state.elapsed_s = 0.0
+
+# Calcola tempo trascorso
+if st.session_state.riding and st.session_state.start_time:
+    elapsed_s = st.session_state.elapsed_s + (
+        time.time() - st.session_state.start_time)
+else:
+    elapsed_s = st.session_state.elapsed_s
+
+elapsed_min = elapsed_s / 60.0
+
+# --- FC input ---
+st.markdown("---")
+hr_current = st.slider("💓 Frequenza cardiaca attuale [bpm]",
+                       hr_rest, hr_max, 135)
 
 # --- Calcoli ---
-# Potenza stimata dalla FC
 power_est = twin.power_for_hr(hr_current, elapsed_s=elapsed_s)
-
-# Energia spesa (stima)
 energy_kj = power_est * elapsed_s / 1000.0
-
-# Fattori fisiologici
 factors = physio.factors(elapsed_s, energy_kj)
-
-# CP effettiva
 cp_eff = cp * factors["totale"]
 
-# SOC: simula W'bal assumendo potenza media = power_est per tutto il tempo
-# (semplificazione per il cruscotto; in produzione si traccerebbe il vero storico)
+# SOC semplificato
 if power_est > cp_eff:
     wbal_spent = (power_est - cp_eff) * elapsed_s
     wbal_now = max(w_prime - wbal_spent, 0.0)
 else:
-    wbal_now = w_prime  # sotto CP: pieno (semplificazione)
+    # sotto CP: ricarica parziale (esponenziale semplificata)
+    wbal_now = w_prime * factors["totale"]
 
 soc = 100.0 * wbal_now / w_prime
-cap_soc = 100.0 * factors["totale"]  # tetto di capacita' in %
+cap_soc = 100.0 * factors["totale"]
 
-# Potenze sostenibili
+# Potenze sostenibili con proiezione CP
 durate = (60, 300, 600)
 cp_proj = make_cp_projection(cp, cp_decay_per_hour=0, physio=physio,
                              energy_kj_now=energy_kj)
 pot = sustainable_power(cp, wbal_now, durate, elapsed_s=elapsed_s,
                         cp_func=cp_proj)
-
-# FC corrispondenti
 hr_targets = {t: twin.hr_steady_state(pot[t], elapsed_s=elapsed_s)
               for t in durate}
 
-# --- Visualizzazione ---
-st.subheader("🔋 Stato di Carica (SOC)")
-col_soc, col_cap = st.columns(2)
-col_soc.metric("SOC", f"{soc:.0f}%")
-col_cap.metric("Tetto capacità", f"{cap_soc:.0f}%")
-st.progress(min(soc / 100.0, 1.0))
+# --- Display ---
+# Tempo
+st.markdown(f"<p class='metric-label'>Tempo pedalato</p>"
+            f"<p class='metric-big'>{int(elapsed_min)}:{int(elapsed_s%60):02d}</p>",
+            unsafe_allow_html=True)
 
-st.subheader("⚡ Potenza e FC")
-col_p, col_hr, col_cp = st.columns(3)
-col_p.metric("Potenza stimata (da FC)", f"{power_est:.0f} W")
-col_hr.metric("FC attuale", f"{hr_current} bpm")
-col_cp.metric("CP effettiva", f"{cp_eff:.0f} W")
+# Batteria SOC
+st.markdown(battery_html(soc, cap_soc), unsafe_allow_html=True)
+st.caption(f"Tetto capacità: {cap_soc:.0f}% | CP effettiva: {cp_eff:.0f} W")
 
-st.subheader("📈 Potenza sostenibile per durata")
-st.markdown("*Se spingi questa potenza per la durata indicata, il SOC va a 0.*")
-table_data = []
-for t in durate:
-    table_data.append({
-        "Durata": f"{t//60} min",
-        "Potenza max [W]": f"{pot[t]:.0f}",
-        "FC limite [bpm]": f"{hr_targets[t]:.0f}",
-    })
-st.table(table_data)
+# Potenza stimata
+st.markdown(f"<p class='metric-label'>Potenza stimata da FC</p>"
+            f"<p class='metric-big'>⚡ {power_est:.0f} W</p>",
+            unsafe_allow_html=True)
 
-st.subheader("🧬 Fattori fisiologici")
-cols = st.columns(5)
-labels = ["Glicogeno", "Idratazione", "Neuro", "Caldo", "TOTALE"]
-keys = ["glicogeno", "idratazione", "neuro", "caldo", "totale"]
-for col, lbl, key in zip(cols, labels, keys):
-    col.metric(lbl, f"{factors[key]*100:.0f}%")
+# FC sostenibili per durata (cards)
+st.markdown("### 🎯 FC massima sostenibile")
+st.caption("Se la superi per quella durata, il SOC va a 0.")
+cols = st.columns(3)
+durate_label = ["1 min", "5 min", "10 min"]
+colors = ["#e74c3c", "#f39c12", "#2ecc71"]
+for col, t, lbl, clr in zip(cols, durate, durate_label, colors):
+    with col:
+        st.markdown(f"""
+        <div class="fc-card">
+            <div class="fc-label">{lbl}</div>
+            <div class="fc-value" style="color:{clr}">{hr_targets[t]:.0f}</div>
+            <div class="fc-label">bpm</div>
+            <div class="fc-label" style="margin-top:5px">{pot[t]:.0f} W</div>
+        </div>
+        """, unsafe_allow_html=True)
 
-st.sidebar.markdown("---")
-st.sidebar.caption("BikeMath v0.1 — modello fenomenologico, non validato.")
+# Fattori fisiologici (compatti)
+with st.expander("🧬 Fattori fisiologici"):
+    cols = st.columns(5)
+    labels = ["Glico", "Idrat", "Neuro", "Caldo", "TOT"]
+    keys = ["glicogeno", "idratazione", "neuro", "caldo", "totale"]
+    for col, lbl, key in zip(cols, labels, keys):
+        val = factors[key] * 100
+        col.metric(lbl, f"{val:.0f}%")
+
+# Auto-refresh se riding
+if st.session_state.riding:
+    time.sleep(2)
+    st.rerun()
