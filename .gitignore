@@ -1,0 +1,19 @@
+# Credenziali e dati personali
+.env
+strava_tokens.json
+strava_data/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Dati scaricati (pesanti, non committarli)
+*.fit
