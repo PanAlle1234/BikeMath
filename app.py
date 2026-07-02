@@ -157,13 +157,23 @@ durate = (60, 300, 600)
 cp_proj = make_cp_projection(cp, cp_decay_per_hour=0, physio=physio,
                              energy_kj_now=energy_kj)
 
-# potenza massima dal cuore: P corrispondente a FC max (il tetto cardiaco)
-p_at_hrmax = twin.power_for_hr(hr_max, elapsed_s=elapsed_s)
+# potenza massima dal cuore: P corrispondente a FC max.
+# Si applica solo per durate >= 3 min (sotto, la FC non raggiunge il regime
+# e il limite e' solo il SOC/W'bal, non il cuore).
+p_at_hrmax = twin.power_for_hr(hr_max, elapsed_s=0)
+HR_CAP_MIN_DURATION = 180   # secondi: sotto questa durata il cap FC non si applica
 
 # la funzione applica il cap cardiaco direttamente
 pot = sustainable_power(cp, wbal_now, durate, elapsed_s=elapsed_s,
-                        cp_func=cp_proj, p_max_hr=p_at_hrmax)
-hr_targets = {t: twin.hr_steady_state(pot[t], elapsed_s=elapsed_s)
+                        cp_func=cp_proj,
+                        p_max_hr=p_at_hrmax)
+# rimuovi il cap per durate brevi (il cuore non e' il limitante li')
+for t in durate:
+    if t < HR_CAP_MIN_DURATION:
+        pot_no_cap = sustainable_power(cp, wbal_now, (t,), elapsed_s=elapsed_s,
+                                       cp_func=cp_proj, p_max_hr=None)
+        pot[t] = pot_no_cap[t]
+hr_targets = {t: min(twin.hr_steady_state(pot[t], elapsed_s=elapsed_s), hr_max)
               for t in durate}
 
 # --- Display ---
